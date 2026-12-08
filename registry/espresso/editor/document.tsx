@@ -103,7 +103,7 @@ import { LinkClickCard } from "./link-card"
 import { EditorStyles } from "./styles"
 import { TableControls } from "./table-controls"
 import { calculateAspectRatio, processEmbedUrl } from "./embed-utils"
-import { fileSource } from "./media"
+import { fileSource, uploads } from "./media"
 import {
   activeBlockOf,
   applyBlock,
@@ -1204,14 +1204,19 @@ function RichTextToolbar({
           type="file"
           accept="audio/*"
           className="hidden"
-          onChange={takeFile((file) =>
-            chain()
-              .insertContent({
-                type: "audio",
-                attrs: { src: URL.createObjectURL(file), title: file.name },
-              })
-              .run()
-          )}
+          onChange={takeFile((file) => {
+            const place = (src: string) =>
+              chain()
+                .insertContent({
+                  type: "audio",
+                  attrs: { src, title: file.name },
+                })
+                .run()
+            // where the kit says files go, when it says; else played from
+            // the file itself, for as long as the page is open
+            if (uploads(editor)) asDataURL(file, place)
+            else place(URL.createObjectURL(file))
+          })}
         />
         <input
           ref={attachRef}

@@ -123,12 +123,18 @@ const readAsDataURL = (file: File) =>
  * A file's address in the document: wherever the kit's `upload` puts it,
  * or, with none given, the file itself as a data URL.
  */
-export function fileSource(editor: TiptapEditor, file: File): Promise<string> {
-  const upload = (
+const uploadOf = (editor: TiptapEditor) =>
+  (
     editor.storage as {
       richTextKit?: { upload?: (file: File) => Promise<string> }
     }
   ).richTextKit?.upload
+
+/** whether the kit was told where files go */
+export const uploads = (editor: TiptapEditor) => !!uploadOf(editor)
+
+export function fileSource(editor: TiptapEditor, file: File): Promise<string> {
+  const upload = uploadOf(editor)
   return upload ? upload(file) : readAsDataURL(file)
 }
 

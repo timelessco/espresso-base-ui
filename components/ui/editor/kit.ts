@@ -76,6 +76,13 @@ export interface RichTextKitOptions {
    * format has no place for — a toggle, columns, a callout, audio, a raised
    * or lowered run — is left out, and the menus leave it out with it. */
   format?: "frappe"
+  /** with `format: "frappe"`: the kit's own blocks that format has no
+   * place for are kept as well — a toggle, columns, a callout, audio, a
+   * raised or lowered run. A document holding one is then more than
+   * Frappe's own editors know: they drop what they do not know as they
+   * read it, so such a document opened and saved there loses those
+   * blocks. For an app whose documents are only ever written here. */
+  ownBlocks?: true
   /** the editor's own undo: off where the document's state keeps its own
    * (one written with others) */
   undoRedo?: false
@@ -118,6 +125,49 @@ export interface RichTextKitOptions {
   trailingNode?: false
 }
 
+/** the toggle: its nodes and the commands that go with them */
+const toggleBlocks = (): AnyExtension[] => [
+  // the official details nodes, drawn to the file's markup and given
+  // the branch's commands (Enter as Notion's, Toggle list, Alt-moves);
+  // persist keeps `open` as a document attribute the chevron can set
+  Details.extend({ addNodeView: detailsNodeView }).configure({
+    persist: true,
+  }),
+  DetailsTweaks,
+  DetailsSummary,
+  // the source writes its content as div[data-type="details-content"];
+  // the official node view keeps itself `hidden` until a native
+  // <details> opens, which the file's markup never is — the fold is
+  // the stylesheet's (styles.tsx), off the wrapper's is-open
+  DetailsContent.extend({
+    parseHTML() {
+      return [
+        { tag: 'div[data-type="details-content"]' },
+        { tag: 'div[data-type="detailsContent"]' },
+      ]
+    },
+    renderHTML({ HTMLAttributes }) {
+      return [
+        "div",
+        { ...HTMLAttributes, "data-type": "details-content" },
+        0,
+      ]
+    },
+    addNodeView() {
+      return () => {
+        const dom = document.createElement("div")
+        dom.setAttribute("data-type", "details-content")
+        return { dom, contentDOM: dom }
+      }
+    },
+  })
+]
+
+// a run is raised or lowered, never both: setting one takes the other
+// off, or the lowered text would sit inside the raised one
+const Lowered = Subscript.extend({ excludes: "subscript superscript" })
+const Raised = Superscript.extend({ excludes: "superscript subscript" })
+
 export const RichTextKit = Extension.create<
   RichTextKitOptions,
   { upload?: (file: File) => Promise<string> }
@@ -146,6 +196,15 @@ export const RichTextKit = Extension.create<
         SmoothBlocks,
         BlockSelect,
       ]
+      // the kit's own blocks, beside the format's, where they are asked for
+      if (options.ownBlocks) {
+        if (options.details !== false) extensions.push(...toggleBlocks())
+        if (options.columns !== false) extensions.push(Columns, Column)
+        if (options.callout !== false) extensions.push(Callout)
+        if (options.audio !== false) extensions.push(Audio)
+        if (options.subscript !== false) extensions.push(Lowered)
+        if (options.superscript !== false) extensions.push(Raised)
+      }
       if (options.tabKeys !== false) extensions.push(TabKeys, TabTrap)
       if (options.slashCommands !== false) extensions.push(SlashCommands)
       if (options.placeholder !== false)
@@ -305,43 +364,7 @@ export const RichTextKit = Extension.create<
     }
     if (options.taskList !== false)
       extensions.push(TaskList, TaskItem.configure({ nested: true }))
-    if (options.details !== false)
-      extensions.push(
-        // the official details nodes, drawn to the file's markup and given
-        // the branch's commands (Enter as Notion's, Toggle list, Alt-moves);
-        // persist keeps `open` as a document attribute the chevron can set
-        Details.extend({ addNodeView: detailsNodeView }).configure({
-          persist: true,
-        }),
-        DetailsTweaks,
-        DetailsSummary,
-        // the source writes its content as div[data-type="details-content"];
-        // the official node view keeps itself `hidden` until a native
-        // <details> opens, which the file's markup never is — the fold is
-        // the stylesheet's (styles.tsx), off the wrapper's is-open
-        DetailsContent.extend({
-          parseHTML() {
-            return [
-              { tag: 'div[data-type="details-content"]' },
-              { tag: 'div[data-type="detailsContent"]' },
-            ]
-          },
-          renderHTML({ HTMLAttributes }) {
-            return [
-              "div",
-              { ...HTMLAttributes, "data-type": "details-content" },
-              0,
-            ]
-          },
-          addNodeView() {
-            return () => {
-              const dom = document.createElement("div")
-              dom.setAttribute("data-type", "details-content")
-              return { dom, contentDOM: dom }
-            }
-          },
-        })
-      )
+    if (options.details !== false) extensions.push(...toggleBlocks())
     if (options.columns !== false) extensions.push(Columns, Column)
     if (options.image !== false) extensions.push(ImageSlot)
     if (options.embed !== false) extensions.push(EmbedSlot)
@@ -394,12 +417,8 @@ export const RichTextKit = Extension.create<
         }).configure({ nocookie: true }),
         Video
       )
-    // a run is raised or lowered, never both: setting one takes the other
-    // off, or the lowered text would sit inside the raised one
-    if (options.subscript !== false)
-      extensions.push(Subscript.extend({ excludes: "subscript superscript" }))
-    if (options.superscript !== false)
-      extensions.push(Superscript.extend({ excludes: "superscript subscript" }))
+    if (options.subscript !== false) extensions.push(Lowered)
+    if (options.superscript !== false) extensions.push(Raised)
     if (options.mention !== false)
       extensions.push(
         Mention.configure({
