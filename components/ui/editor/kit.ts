@@ -33,6 +33,7 @@ import { Placeholder } from "@tiptap/extensions"
 import { ReactNodeViewRenderer } from "@tiptap/react"
 
 import { BlockSelect } from "./block-select"
+import { frappeFormat } from "./frappe"
 import { LinkEditor } from "./link-card"
 import { EmbedView, ImageView } from "./media"
 import {
@@ -68,6 +69,19 @@ import {
 } from "./extensions"
 
 export interface RichTextKitOptions {
+  /** how the document is kept. By default, the kit's own blocks; "frappe"
+   * keeps it as Frappe's editors do (frappe-ui's RichTextKit, Frappe
+   * Writer), each block under the name and attributes their stored
+   * documents carry, so one written here opens there and back. What that
+   * format has no place for — a toggle, columns, a callout, audio, a raised
+   * or lowered run — is left out, and the menus leave it out with it. */
+  format?: "frappe"
+  /** the editor's own undo: off where the document's state keeps its own
+   * (one written with others) */
+  undoRedo?: false
+  /** where a file put in the document goes: its address once it is there.
+   * By default the file itself is written into the document. */
+  upload?: (file: File) => Promise<string>
   /** heading levels, or false for none */
   heading?: { levels: (1 | 2 | 3 | 4 | 5 | 6)[] } | false
   placeholder?: { placeholder?: string; showOnlyWhenEditable?: boolean } | false
@@ -104,13 +118,48 @@ export interface RichTextKitOptions {
   trailingNode?: false
 }
 
-export const RichTextKit = Extension.create<RichTextKitOptions>({
+export const RichTextKit = Extension.create<
+  RichTextKitOptions,
+  { upload?: (file: File) => Promise<string> }
+>({
   name: "richTextKit",
   addOptions() {
     return {}
   },
+  addStorage() {
+    return { upload: this.options.upload }
+  },
   addExtensions() {
     const options = this.options
+    if (options.format === "frappe") {
+      // the document's pieces are the format's; the way the page behaves
+      // around them is the kit's own
+      const extensions: AnyExtension[] = [
+        ...frappeFormat(options),
+        LinkOn,
+        LinkEditor,
+        LinkPaste,
+        AtomSelection,
+        ListBackspace,
+        EdgeKeys,
+        MediaKeys,
+        SmoothBlocks,
+        BlockSelect,
+      ]
+      if (options.tabKeys !== false) extensions.push(TabKeys, TabTrap)
+      if (options.slashCommands !== false) extensions.push(SlashCommands)
+      if (options.placeholder !== false)
+        extensions.push(
+          Placeholder.configure({
+            placeholder: "Type something...",
+            showOnlyWhenEditable: false,
+            ...options.placeholder,
+          })
+        )
+      if (options.limit)
+        extensions.push(Limit.configure({ limit: options.limit }))
+      return extensions
+    }
     const extensions: AnyExtension[] = [
       StarterKit.configure({
         heading:
@@ -121,6 +170,7 @@ export const RichTextKit = Extension.create<RichTextKitOptions>({
         // tiptap's, which would swap the words for the pasted address
         link: { openOnClick: false, linkOnPaste: false },
         ...(options.trailingNode === false && { trailingNode: false }),
+        ...(options.undoRedo === false && { undoRedo: false }),
       }),
       TextStyle,
     ]

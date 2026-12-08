@@ -27,6 +27,28 @@ const cellTintRules = CELL_TINTS.map(
 .dark .rte-doc td[data-bg='${hue}'], .dark .rte-doc th[data-bg='${hue}'] { background-color: var(--color-${hue}-900); }`
 ).join("\n")
 
+// a Frappe document names its colours (format: "frappe"): each name is a
+// text colour and a wash, set here for either theme
+const PROSE_NAMES = [
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "teal",
+  "cyan",
+  "blue",
+  "indigo",
+  "purple",
+  "pink",
+  "gray",
+]
+const proseHue = (name: string) => (name === "indigo" ? "violet" : name)
+const proseVars = (ink: number, wash: number) =>
+  PROSE_NAMES.map(
+    (name) =>
+      `  --prose-color-${name}: var(--color-${proseHue(name)}-${ink}); --prose-highlight-${name}: var(--color-${proseHue(name)}-${wash});`
+  ).join("\n")
+
 const CSS = `
 /* ---- bold runs: the prose scale's 600, in the headings' ink — the
    browser's 700 reads a step too heavy at the file's sizes ---- */
@@ -1489,6 +1511,85 @@ body.rte-marquee .rte-cr {
 }
 .dark .rte-swatch-fill {
   background-color: var(--sw-fill-dark, var(--sw-fill));
+}
+
+/* ---- the page's own type, where the editor is given one (its page option) ---- */
+.rte[data-page] .rte-doc .ProseMirror {
+  font-family: var(--rte-font-family, inherit);
+  font-size: var(--rte-font-size, 15px);
+  line-height: var(--rte-line-height, 1.6);
+}
+.rte[data-page] .rte-doc .ProseMirror > p,
+.rte[data-page] .rte-doc .ProseMirror > [data-tab-id] > p {
+  margin-top: var(--rte-space-before, 0);
+  margin-bottom: var(--rte-space-after, 0);
+}
+
+/* ---- a Frappe document's own pieces (format: "frappe") ---- */
+.rte-doc {
+${proseVars(600, 100)}
+}
+.dark .rte-doc {
+${proseVars(400, 900)}
+}
+/* a highlight by name: the wash, the words in their own ink */
+.rte-doc mark[style*='--prose-highlight'] {
+  border-radius: 2px;
+  color: inherit;
+}
+/* a comment an older Frappe Writer kept on the text itself */
+.rte-doc span[data-comment-id]:not([data-resolved]) {
+  background-color: var(--prose-highlight-yellow);
+}
+/* where a printed page ends: a dashed rule across */
+.rte-doc [data-page-break] {
+  height: 0;
+  margin: 24px 0;
+  border-top: 1px dashed var(--border);
+}
+.rte-doc [data-page-break].ProseMirror-selectednode {
+  border-top-color: var(--border-normal);
+}
+/* pictures side by side */
+.rte-doc [data-type='image-group'] {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+.rte-doc [data-type='image-group'][data-columns='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.rte-doc [data-type='image-group'][data-columns='3'] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+/* a picture in a line of its own: the editor keeps an empty line before
+   a picture that opens a paragraph (for the caret), which the picture is
+   drawn over rather than under */
+.rte-doc p > img.ProseMirror-separator:first-child + .node-image > .rte-media {
+  margin-top: -1lh;
+}
+/* a picture put to one side, the words running round it */
+.rte-doc .rte-media[data-float='left'] {
+  float: left;
+  margin-right: 16px;
+}
+.rte-doc .rte-media[data-float='right'] {
+  float: right;
+  margin-left: 16px;
+}
+/* a tab that is not the one shown */
+.rte-doc .rte-tab-hidden {
+  display: none;
+}
+/* a tag in the text, as a mention is drawn */
+.rte-doc .tag-item {
+  background: var(--secondary);
+  border-radius: 6px;
+  padding: 0 3px;
+  line-height: 22px;
+  font-weight: 500;
+  color: var(--muted-foreground);
 }
 `
 

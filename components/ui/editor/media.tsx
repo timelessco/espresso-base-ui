@@ -119,6 +119,19 @@ const readAsDataURL = (file: File) =>
     reader.readAsDataURL(file)
   })
 
+/**
+ * A file's address in the document: wherever the kit's `upload` puts it,
+ * or, with none given, the file itself as a data URL.
+ */
+export function fileSource(editor: TiptapEditor, file: File): Promise<string> {
+  const upload = (
+    editor.storage as {
+      richTextKit?: { upload?: (file: File) => Promise<string> }
+    }
+  ).richTextKit?.upload
+  return upload ? upload(file) : readAsDataURL(file)
+}
+
 function probeImageDimensions(
   src: string
 ): Promise<{ width: number; height: number }> {
@@ -312,10 +325,13 @@ export function EmbedSourceCard({
   initial,
   onLink,
   onClose,
+  read = readAsDataURL,
 }: {
   initial?: string
   onLink: (embed: { src: string; aspectRatio: number }) => void
   onClose: () => void
+  /** a file off the disk, as the address the frame shows */
+  read?: (file: File) => Promise<string>
 }) {
   const [tab, setTab] = React.useState("link")
   const [url, setUrl] = React.useState(initial ?? "")
@@ -354,7 +370,7 @@ export function EmbedSourceCard({
     setUploading(true)
     setError("")
     try {
-      const src = await readAsDataURL(file)
+      const src = await read(file)
       setError("")
       onLink({ src, aspectRatio: 8.5 / 11 })
     } catch {
@@ -452,7 +468,7 @@ export function ImageSlotView(props: NodeViewProps) {
   }
 
   const takeFile = async (file: File) => {
-    const src = await readAsDataURL(file)
+    const src = await fileSource(editor, file)
     const r = range()
     if (!r) return
     const { width, height } = await probeImageDimensions(src).catch(() => ({
@@ -577,6 +593,7 @@ export function EmbedSlotView(props: NodeViewProps) {
           className={slotPopoverClass}
         >
           <EmbedSourceCard
+            read={(file) => fileSource(editor, file)}
             onLink={(e) => {
               setOpen(false)
               takeLink(e)
@@ -614,9 +631,14 @@ function mountFloating(
 
   const rectOf = () => {
     const el = editor.isDestroyed ? null : editor.view.nodeDOM(at)
-    return el instanceof HTMLElement
-      ? el.getBoundingClientRect()
-      : editor.view.dom.getBoundingClientRect()
+    if (el instanceof HTMLElement) return el.getBoundingClientRect()
+    // no block of its own there: the caret's line
+    try {
+      const line = editor.view.coordsAtPos(at)
+      return new DOMRect(line.left, line.top, 0, line.bottom - line.top)
+    } catch {
+      return editor.view.dom.getBoundingClientRect()
+    }
   }
 
   let settled = false
@@ -628,6 +650,7 @@ function mountFloating(
     document.removeEventListener("keydown", onKey, true)
     window.removeEventListener("scroll", position, true)
     window.removeEventListener("resize", position)
+    grown.disconnect()
     root.unmount()
     host.remove()
   }
@@ -646,6 +669,11 @@ function mountFloating(
   document.addEventListener("keydown", onKey, true)
   window.addEventListener("scroll", position, true)
   window.addEventListener("resize", position)
+
+  // placed again once the card is drawn and whenever it changes size (a
+  // tab of it chosen): only then is its height known, to keep it on screen
+  const grown = new ResizeObserver(() => position())
+  grown.observe(host)
 
   root.render(render(close, () => at))
   position()
@@ -669,7 +697,9 @@ export function openImageSourcePopup(
         onFile={(file) => {
           const target = at()
           close()
-          void readAsDataURL(file).then((src) => take(target, { src }))
+          void fileSource(editor, file)
+            .then((src) => take(target, { src }))
+            .catch(() => {})
         }}
         onLink={(image) => {
           const target = at()
@@ -692,6 +722,83 @@ export function openImageSourcePopup(
   )
 }
 
+/** under the caret's line, flipped above it when there is no room */
+const placeAtCaret = (host: HTMLElement, rect: DOMRect) => {
+  const box = host.firstElementChild?.getBoundingClientRect()
+  const below = rect.bottom + 8
+  const top =
+    box && below + box.height > window.innerHeight
+      ? Math.max(8, rect.top - 8 - box.height)
+      : below
+  const left = Math.min(
+    rect.left,
+    window.innerWidth - (box?.width ?? 380) - 8
+  )
+  host.style.left = `${Math.max(8, left)}px`
+  host.style.top = `${top}px`
+}
+
+/**
+ * The image card at the caret, for a document that keeps no slot: the
+ * picture goes in where the caret stood once a file or a link is chosen.
+ */
+export function openImageInsertPopup(
+  editor: TiptapEditor,
+  take: (
+    pos: number,
+    image: { src: string; width?: number; height?: number }
+  ) => void
+) {
+  mountFloating(
+    editor,
+    editor.state.selection.from,
+    (close, at) => (
+      <ImageSourceCard
+        onFile={(file) => {
+          const target = at()
+          close()
+          void fileSource(editor, file)
+            .then(async (src) => {
+              const size = await probeImageDimensions(src).catch(() => null)
+              take(target, size?.width ? { src, ...size } : { src })
+            })
+            .catch(() => {})
+        }}
+        onLink={(image) => {
+          const target = at()
+          close()
+          take(target, image)
+        }}
+        onClose={close}
+      />
+    ),
+    placeAtCaret
+  )
+}
+
+/** the embed card at the caret, for a document that keeps no slot */
+export function openEmbedInsertPopup(
+  editor: TiptapEditor,
+  take: (pos: number, embed: { src: string; aspectRatio: number }) => void
+) {
+  mountFloating(
+    editor,
+    editor.state.selection.from,
+    (close, at) => (
+      <EmbedSourceCard
+        read={(file) => fileSource(editor, file)}
+        onLink={(embed) => {
+          const target = at()
+          close()
+          take(target, embed)
+        }}
+        onClose={close}
+      />
+    ),
+    placeAtCaret
+  )
+}
+
 /** where the chrome sits in a frame: 28px square, 10px in from the top right */
 const CHROME_INSET = 10
 const CHROME_SIZE = 28
@@ -709,6 +816,7 @@ export function openEmbedSourcePopup(
     (close, at) => (
       <EmbedSourceCard
         initial={initial}
+        read={(file) => fileSource(editor, file)}
         onLink={(embed) => {
           const target = at()
           close()
@@ -797,7 +905,7 @@ function RemoveEmbedModal({
 }
 
 /** the nodes drawn as embeds: the embed card's own and a YouTube video */
-export const EMBED_TYPES = new Set(["embed", "youtube"])
+export const EMBED_TYPES = new Set(["embed", "youtube", "iframe"])
 
 export function openRemoveEmbedModal(editor: TiptapEditor, pos: number) {
   const host = document.createElement("div")
@@ -1032,7 +1140,10 @@ export function AttachmentView(props: NodeViewProps) {
   const { node, editor, deleteNode, getPos } = props
   const editable = editor.isEditable
   const fileName = (node.attrs.fileName as string) || "Attachment"
-  const href = (node.attrs.href as string) || undefined
+  // the kit's own attachment keeps its address as `href`; a Frappe
+  // document's, as `src`
+  const href =
+    ((node.attrs.href ?? node.attrs.src) as string | null) || undefined
 
   return (
     <NodeViewWrapper
@@ -1205,7 +1316,10 @@ export function ImageView(props: NodeViewProps) {
   const src = (node.attrs.src as string) || ""
   const align = (node.attrs.align as string | null) ?? "center"
   const width = node.attrs.width as number | null
-  const clip = node.attrs.clip !== false
+  // a document that keeps no clip (a Frappe one) shows its pictures whole
+  const clips = "clip" in node.attrs
+  const clip = clips && node.attrs.clip !== false
+  const float = (node.attrs.float as string | null) ?? null
   // the file's own width: a clipped picture keeps it (or the room it
   // stands in) rather than narrowing to keep its shape under the cap
   const [natural, setNatural] = React.useState<number | null>(null)
@@ -1406,7 +1520,12 @@ export function ImageView(props: NodeViewProps) {
   )
 
   return (
-    <NodeViewWrapper as="div" className="rte-media" data-drag-handle>
+    <NodeViewWrapper
+      as="div"
+      className="rte-media"
+      data-drag-handle
+      data-float={float ?? undefined}
+    >
       <div
         ref={boxRef}
         className={cn(
@@ -1479,7 +1598,7 @@ export function ImageView(props: NodeViewProps) {
               <DropdownMenuContent align="end" sideOffset={4}>
                 <DropdownMenuGroup>
                   {menuItem("Caption", toggleCaption, showCaption)}
-                  {menuItem("Clip", toggleClip, clip)}
+                  {clips && menuItem("Clip", toggleClip, clip)}
                 </DropdownMenuGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuGroup>
@@ -1611,7 +1730,10 @@ export function ImageView(props: NodeViewProps) {
                   const chainTo = editor.chain().focus(undefined, {
                     scrollIntoView: false,
                   })
-                  if (next?.isTextblock) {
+                  // a picture in a line of text: the caret goes on after it
+                  if (live.isInline) {
+                    chainTo.setTextSelection(after).run()
+                  } else if (next?.isTextblock) {
                     chainTo.setTextSelection(after + 1).run()
                   } else {
                     editor.view.dispatch(
@@ -1677,9 +1799,14 @@ export function EmbedView(props: NodeViewProps) {
   const src = (node.attrs.src as string) || ""
   const frameSrc = frameSrcOf(node)
   const align = (node.attrs.align as string | null) ?? "center"
-  const width = node.attrs.frameWidth as number | null
-  // stored as the CSS ratio, width over height; the video's 16:9 otherwise
-  const ratio = (node.attrs.aspectRatio as number | null) ?? 16 / 9
+  // the kit's own frame keeps its width as `frameWidth`, and its shape as
+  // the CSS ratio, width over height; a Frappe document's frame keeps
+  // `width`, and its shape height over width. The video's 16:9 otherwise.
+  const stored = node.type.name === "iframe"
+  const widthKey = stored ? "width" : "frameWidth"
+  const width = (node.attrs[widthKey] as number | null) || null
+  const kept = (node.attrs.aspectRatio as number | null) || null
+  const ratio = kept ? (stored ? 1 / kept : kept) : 16 / 9
   const title = (node.attrs.title as string | null) ?? ""
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [showCaption, setShowCaption] = React.useState(Boolean(title))
@@ -1728,7 +1855,11 @@ export function EmbedView(props: NodeViewProps) {
 
   /* ---- the ratio-locked edge drag: the width moves, the height follows */
   const commitWidth = (w: number) => {
-    updateAttributes({ frameWidth: Math.round(w) })
+    updateAttributes(
+      stored
+        ? { width: Math.round(w), height: Math.round(w / ratio) }
+        : { frameWidth: Math.round(w) }
+    )
     requestAnimationFrame(selectEmbed)
   }
   // the frame is found from the pressed pill, not held: the press is
@@ -2137,7 +2268,10 @@ export function VideoView(props: NodeViewProps) {
   const src = (node.attrs.src as string) || ""
   const playable = usePlayableSrc(src)
   const align = (node.attrs.align as string | null) ?? "center"
-  const width = node.attrs.frameWidth as number | null
+  // the kit's own video keeps its width as `frameWidth`; a Frappe
+  // document's, as `width`
+  const widthKey = "frameWidth" in node.attrs ? "frameWidth" : "width"
+  const width = (Number(node.attrs[widthKey]) || null) as number | null
   const autoplay = Boolean(node.attrs.autoplay)
   const loop = Boolean(node.attrs.loop)
   const muted = Boolean(node.attrs.muted)
@@ -2176,7 +2310,7 @@ export function VideoView(props: NodeViewProps) {
   const maxWidthOf = (box: HTMLElement | null) =>
     box?.parentElement?.clientWidth || editor.view.dom.clientWidth
   const commitWidth = (w: number) => {
-    updateAttributes({ frameWidth: Math.round(w) })
+    updateAttributes({ [widthKey]: Math.round(w) })
     requestAnimationFrame(selectVideo)
   }
   const startResize = (event: PressEvent, edge: "left" | "right") => {
@@ -2218,7 +2352,7 @@ export function VideoView(props: NodeViewProps) {
   const replace = async () => {
     const [file] = await pickFiles({ accept: "video/*" })
     if (!file) return
-    const next = await readAsDataURL(file)
+    const next = await fileSource(editor, file)
     updateAttributes({ src: next, title: file.name })
   }
   const duplicate = () => {

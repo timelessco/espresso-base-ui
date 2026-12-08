@@ -131,6 +131,11 @@
           "path": "registry/espresso/editor/block-select.tsx",
           "type": "registry:ui",
           "target": "components/ui/editor/block-select.tsx"
+        },
+        {
+          "path": "registry/espresso/editor/frappe.tsx",
+          "type": "registry:ui",
+          "target": "components/ui/editor/frappe.tsx"
         }
       ]
     },
