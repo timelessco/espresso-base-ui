@@ -27,6 +27,27 @@ const SPLITS = [1 / 4, 1 / 3, 1 / 2, 2 / 3, 3 / 4]
 /** how quickly the row catches the boundary up, in ms: a time constant */
 const EASE = 40
 
+/**
+ * The part of a row that can be seen, top to bottom: the row cut to every
+ * box it scrolls in, so the bar never stands over a page's header or its
+ * toolbar where the row has scrolled under them.
+ */
+function seenSpan(row: HTMLElement) {
+  const r = row.getBoundingClientRect()
+  let top = r.top
+  let bottom = r.bottom
+  for (let el = row.parentElement; el; el = el.parentElement) {
+    const { overflowY } = getComputedStyle(el)
+    if (overflowY === "visible") continue
+    const box = el.getBoundingClientRect()
+    top = Math.max(top, box.top)
+    bottom = Math.min(bottom, box.bottom)
+  }
+  top = Math.max(top, 0)
+  bottom = Math.min(bottom, window.innerHeight)
+  return { top, height: Math.max(0, bottom - top) }
+}
+
 interface Gap {
   row: HTMLElement
   cells: HTMLElement[]
@@ -66,7 +87,9 @@ export function ColumnResizer({ editor }: { editor: TiptapEditor }) {
       )
       for (const row of rows) {
         const r = row.getBoundingClientRect()
-        if (y < r.top || y >= r.bottom || x < r.left || x > r.right) continue
+        const seen = seenSpan(row)
+        if (y < seen.top || y >= seen.top + seen.height) continue
+        if (x < r.left || x > r.right) continue
         const cells = [...row.children].filter(
           (c): c is HTMLElement => c instanceof HTMLElement
         )
@@ -114,11 +137,11 @@ export function ColumnResizer({ editor }: { editor: TiptapEditor }) {
         setBar(null)
         return
       }
-      const r = gap.row.getBoundingClientRect()
+      const seen = seenSpan(gap.row)
       setBar({
         left: gap.x,
-        top: r.top,
-        height: r.height,
+        top: seen.top,
+        height: seen.height,
         from: gap.from,
         to: gap.to,
       })
@@ -234,7 +257,7 @@ export function ColumnResizer({ editor }: { editor: TiptapEditor }) {
       const rb = cells[index + 1]?.getBoundingClientRect()
       // the text wraps again as the columns change: the bar grows and
       // shrinks with the row, as the hairline does
-      const rr = row.getBoundingClientRect()
+      const rr = seenSpan(row)
       if (ra && rb)
         setBar((b) =>
           b

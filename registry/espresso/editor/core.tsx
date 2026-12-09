@@ -23,6 +23,8 @@ export interface EditorProviderProps {
   onTransaction?: (editor: TiptapEditor) => void
   /** recreates the editor when these change */
   deps?: React.DependencyList
+  /** the document's name, for those who hear the page */
+  label?: string
   children:
     | React.ReactNode
     | ((editor: TiptapEditor | null) => React.ReactNode)
@@ -35,6 +37,7 @@ export function EditorProvider({
   onUpdate,
   onTransaction,
   deps = [],
+  label,
   children,
 }: EditorProviderProps) {
   const editor = useEditor(
@@ -43,6 +46,9 @@ export function EditorProvider({
       editable,
       content,
       extensions,
+      ...(label && {
+        editorProps: { attributes: { "aria-label": label, role: "textbox" } },
+      }),
       onTransaction: ({ editor: ed }) => onTransaction?.(ed),
       onUpdate: ({ editor: ed }) => onUpdate?.(ed.getHTML()),
     },
@@ -55,14 +61,18 @@ export function EditorProvider({
 
   // only when the caller swaps the content in later — the first run would
   // re-set what the editor opened with, and leave the caret at the end of
-  // the document instead of its start
-  const contentSettled = React.useRef(false)
+  // the document instead of its start. Told by the content itself having
+  // changed, not by the effect having run before: an effect run twice over
+  // (React's strict mode) would otherwise set the opening content again,
+  // over a document that takes its content from elsewhere
+  const settledContent = React.useRef(content)
   React.useEffect(() => {
-    if (!editor) return
-    if (!contentSettled.current) {
-      contentSettled.current = true
+    if (!editor) {
+      settledContent.current = content
       return
     }
+    if (settledContent.current === content) return
+    settledContent.current = content
     if (content !== editor.getHTML()) {
       editor.commands.setContent(content)
     }

@@ -46,6 +46,8 @@ const SKIP =
 const ROW = '[data-type="columns"]'
 const TOGGLE = '[data-type="details"]'
 const CALLOUT = '[data-type="callout"]'
+/** a document's tab (a Frappe document's): its blocks are the page's own */
+const TAB = "[data-tab-id]"
 const LIST_TYPES = new Set(["bulletList", "orderedList", "taskList"])
 const ITEM_TYPES = new Set(["listItem", "taskItem"])
 const MEDIA_ROW = '[data-type="columns"][data-media="true"]'
@@ -191,6 +193,21 @@ function calloutChild(el: HTMLElement, y: number) {
   }
   return nearest && nearest !== calloutTitle(el) ? nearest : null
 }
+/** the block of a tab the pointer is at */
+function tabChild(el: HTMLElement, y: number) {
+  let nearest: HTMLElement | null = null
+  let gap = Infinity
+  for (const child of el.children) {
+    if (!(child instanceof HTMLElement) || child.matches(SKIP)) continue
+    const r = child.getBoundingClientRect()
+    const d = y < r.top ? r.top - y : y >= r.bottom ? y - r.bottom : 0
+    if (d < gap) {
+      gap = d
+      nearest = child
+    }
+  }
+  return nearest
+}
 const calloutTitle = (el: Element) =>
   [...el.children].find(
     (c): c is HTMLElement => c instanceof HTMLElement && !c.matches(SKIP)
@@ -265,6 +282,12 @@ function blockAt(
   // into a row's cells, an open toggle's body, a callout's blocks, and a
   // list's items, as deep as they go
   for (;;) {
+    if (block.matches(TAB)) {
+      const inner = tabChild(block, y)
+      if (!inner) break
+      block = inner
+      continue
+    }
     if (block.matches(ROW)) {
       const inner = rowChild(block, x, y, loose)
       if (!inner) break
@@ -843,6 +866,8 @@ export function BlockHandle({ editor }: { editor: TiptapEditor }) {
   /** whether a block can take another beside it */
   const sideable = React.useCallback(
     (el: HTMLElement) => {
+      // a document with no columns to stand them in takes none beside
+      if (!editor.schema.nodes.columns) return false
       if (el.matches(ROW) || el.matches("li")) return false
       const cell = el.parentElement
       if (cell?.matches('[data-type="column"]'))

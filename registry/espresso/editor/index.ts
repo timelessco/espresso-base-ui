@@ -14,4 +14,5 @@ export {
   type BlockRange,
 } from "./block-select"
 export { TableControls } from "./table-controls"
+export { showTab, shownTab, tabsOf, type DocumentTab } from "./frappe"
 export * from "./extensions"

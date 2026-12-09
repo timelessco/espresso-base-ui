@@ -529,6 +529,9 @@ export interface EditorProps {
   grow?: boolean
   /** with `grow`, the tallest it gets before it scrolls */
   maxHeight?: number
+  /** with `grow`, how tall it opens: two lines (the default), or one, for
+   * a reply's field in a thread */
+  opens?: "two-lines" | "one-line"
   /** a key pressed in the text; true takes it from the editor (Enter to send, say) */
   onKeyDown?: (event: KeyboardEvent, editor: TiptapEditor) => boolean | void
   onBlur?: () => void
@@ -563,6 +566,7 @@ export function Editor({
   onDiscard,
   actions,
   grow = false,
+  opens = "two-lines",
   maxHeight = 240,
   onKeyDown,
   onBlur,
@@ -627,6 +631,7 @@ export function Editor({
           onDiscard={onDiscard}
           actions={actions}
           grow={grow}
+          opens={opens}
           maxHeight={maxHeight}
           onKeyDown={onKeyDown}
           onBlur={onBlur}
@@ -654,6 +659,7 @@ function EditorField({
   onDiscard,
   actions,
   grow,
+  opens,
   maxHeight,
   onKeyDown,
   onBlur,
@@ -675,6 +681,7 @@ function EditorField({
   onDiscard?: () => void
   actions?: EditorProps["actions"]
   grow: boolean
+  opens: "two-lines" | "one-line"
   maxHeight: number
   onKeyDown?: EditorProps["onKeyDown"]
   onBlur?: () => void
@@ -822,7 +829,12 @@ function EditorField({
           grow && fit && !fit.scrolls && "overflow-y-hidden",
           // growing, it opens two lines tall; a card, one line with 32px
           // down to its bar
-          grow && (card ? "px-2.5 pt-2.5 pb-8" : "min-h-[58px]"),
+          grow &&
+            (card
+              ? "px-2.5 pt-2.5 pb-8"
+              : opens === "one-line"
+                ? "min-h-9"
+                : "min-h-[58px]"),
           disabled && "cursor-default",
           variant === "ghost" && "overflow-visible",
           variant === "ghost" &&

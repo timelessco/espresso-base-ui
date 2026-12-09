@@ -211,6 +211,9 @@ export function BlockMarquee({ editor }: { editor: TiptapEditor }) {
 
     const onDown = (e: MouseEvent) => {
       if (e.button !== 0 || !editor.isEditable) return
+      // a document kept in tabs: its top-level blocks are the tabs
+      // themselves, and a box drawn round one would choose it whole
+      if (view.state.doc.firstChild?.type.name === "tab") return
       const target = e.target as Element | null
       // the page around the document only: not a block, nor a control on it
       if (!target || !scroller.contains(target) || dom.contains(target)) return

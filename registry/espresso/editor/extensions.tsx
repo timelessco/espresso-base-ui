@@ -115,6 +115,57 @@ export const hue = (name: string) => (name === "indigo" ? "violet" : name)
 export const textValue = (name: string) => `var(--color-${hue(name)}-600)`
 export const highlightValue = (name: string) => `var(--color-${hue(name)}-100)`
 
+const PALETTE_NAMES = new Set<string>(PALETTE)
+/**
+ * A palette name out of whatever carries it: the name itself, the kit's
+ * own `var(--color-red-600)`, or a Frappe document's
+ * `var(--prose-color-red)`. A colour off the palette has none.
+ */
+export function paletteName(value: unknown): string | null {
+  if (typeof value !== "string" || !value) return null
+  const carried = /--(?:prose-(?:color|highlight)|color)-([a-z]+)/.exec(value)
+  const raw = carried ? carried[1] : value.trim()
+  const name = raw === "violet" ? "indigo" : raw
+  return PALETTE_NAMES.has(name) ? name : null
+}
+
+/* ------------------------- what the document can hold -----------------------
+ * The menus offer what the editor was given: a block the kit was
+ * configured without (`callout: false`), or one the document's format has
+ * no place for, is not in the schema and has no command, and the menus
+ * read that rather than list it and do nothing.
+ */
+/** whether the editor has this command, this node or this mark */
+export const offers = (ed: TiptapEditor, what: string) =>
+  what in ed.commands || !!ed.schema.nodes[what] || !!ed.schema.marks[what]
+
+/** the colour the caret's text is set in, however the document keeps it */
+export const textColorOf = (ed: TiptapEditor) =>
+  (ed.getAttributes("textStyle").color as string | undefined) ?? null
+/** the highlight behind the caret's text: the kit's own mark, or a Frappe
+ * document's */
+export const highlightColorOf = (ed: TiptapEditor) =>
+  ((ed.getAttributes("highlight").color ??
+    ed.getAttributes("namedHighlight").color) as string | undefined) ?? null
+export const isHighlighted = (ed: TiptapEditor) =>
+  ed.isActive("highlight") || ed.isActive("namedHighlight")
+/** the caret's line spacing: kept on the run by the kit, on the paragraph
+ * by a Frappe document */
+export const lineSpacingOf = (ed: TiptapEditor) =>
+  ((ed.getAttributes("textStyle").lineHeight ??
+    ed.getAttributes("paragraph").lineHeight) as string | undefined) ?? null
+
+/** a file's place in the document, as its attachment node keeps it: the
+ * kit's own under `href`, a Frappe document's under `src` */
+export function attachmentAttrs(
+  ed: TiptapEditor,
+  file: { address: string; fileName: string; fileSize?: number; mimeType?: string }
+) {
+  const { address, ...rest } = file
+  const key = "src" in (ed.schema.nodes.attachment?.spec.attrs ?? {}) ? "src" : "href"
+  return { [key]: address, ...rest }
+}
+
 /* ------------------------- table selection overlay --------------------------
  * Draws ONE rounded box around a multi-cell selection instead of ringing
  * each cell on its own: the editor takes `table-cell-range` (the per-cell
@@ -950,6 +1001,10 @@ export const SmoothBlocks = Extension.create<object, { stop?: () => void }>({
 
     const onTransaction = ({ transaction }: { transaction: Transaction }) => {
       if (!transaction.docChanged || view.composing) {
+        // a step that changed no words and still moved the blocks (a
+        // document's tab shown in another's place): where they now stand
+        // is where they rest, not somewhere to slide from at the next key
+        if (transaction.getMeta(SMOOTH_SKIP)) requestAnimationFrame(settled)
         return
       }
       if (
@@ -1875,6 +1930,8 @@ export type SuggestItem = {
   image?: string
   icon?: React.ReactNode
   run?: (editor: TiptapEditor) => void
+  /** the command, node or mark the item needs: without it, it is not listed */
+  needs?: string
 }
 
 export type SuggestionListHandle = {
@@ -2068,24 +2125,25 @@ export const SLASH_ITEMS: SuggestItem[] = [
   { id: "quote", label: "Quote", group: "Text", icon: <QuoteIcon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "blockquote") },
   { id: "bullet", label: "Bulleted list", group: "Lists", icon: <MultipleListIcon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "bulletList") },
   { id: "numbered", label: "Numbered list", group: "Lists", icon: <NumberedListIcon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "orderedList") },
-  { id: "todo", label: "To-do list", group: "Lists", icon: <TodoIcon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "taskList") },
-  { id: "toggle", label: "Toggle list", group: "Lists", icon: <SmallRightIcon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "details") },
-  { id: "columns2", label: "2 columns", group: "Layout", icon: <Grid2Icon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "columns2") },
-  { id: "columns3", label: "3 columns", group: "Layout", icon: <Grid3Icon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "columns3") },
-  { id: "columns4", label: "4 columns", group: "Layout", icon: <Grid4Icon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "columns4") },
-  { id: "columns5", label: "5 columns", group: "Layout", icon: <Grid5Icon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "columns5") },
+  { id: "todo", needs: "toggleTaskList", label: "To-do list", group: "Lists", icon: <TodoIcon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "taskList") },
+  { id: "toggle", needs: "setToggleList", label: "Toggle list", group: "Lists", icon: <SmallRightIcon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "details") },
+  { id: "columns2", needs: "setColumns", label: "2 columns", group: "Layout", icon: <Grid2Icon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "columns2") },
+  { id: "columns3", needs: "setColumns", label: "3 columns", group: "Layout", icon: <Grid3Icon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "columns3") },
+  { id: "columns4", needs: "setColumns", label: "4 columns", group: "Layout", icon: <Grid4Icon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "columns4") },
+  { id: "columns5", needs: "setColumns", label: "5 columns", group: "Layout", icon: <Grid5Icon className="size-4" />, run: (ed) => applyBlock(ed.chain().focus(), "columns5") },
   // ---- the media, as the toolbar's Insert menu lays them: a picture's
   // slot, audio from the disk, the embed's slot
-  { id: "image", label: "Image", group: "Media", icon: <ImageIcon className="size-4" />, run: (ed) => ed.chain().focus().insertImageSlot().run() },
-  { id: "video", label: "Video", group: "Media", icon: <VideoIcon className="size-4" />, run: () => pick("rte-video-input")() },
-  { id: "audio", label: "Audio", group: "Media", icon: <AudioWavesIcon className="size-4" />, run: () => pick("rte-audio-input")() },
-  { id: "file", label: "File", group: "Media", icon: <FileUploadIcon className="size-4" />, run: () => pick("rte-attach-input")() },
-  { id: "embed", label: "Embed", group: "Media", icon: <GroupIcon className="size-4" />, run: (ed) => ed.chain().focus().insertEmbedSlot().run() },
+  { id: "image", needs: "insertImageSlot", label: "Image", group: "Media", icon: <ImageIcon className="size-4" />, run: (ed) => ed.chain().focus().insertImageSlot().run() },
+  { id: "video", needs: "video", label: "Video", group: "Media", icon: <VideoIcon className="size-4" />, run: () => pick("rte-video-input")() },
+  { id: "audio", needs: "audio", label: "Audio", group: "Media", icon: <AudioWavesIcon className="size-4" />, run: () => pick("rte-audio-input")() },
+  { id: "file", needs: "attachment", label: "File", group: "Media", icon: <FileUploadIcon className="size-4" />, run: () => pick("rte-attach-input")() },
+  { id: "embed", needs: "insertEmbedSlot", label: "Embed", group: "Media", icon: <GroupIcon className="size-4" />, run: (ed) => ed.chain().focus().insertEmbedSlot().run() },
   // ---- the Insert group: link, table, divider, and the callout
   { id: "link", label: "Link", group: "Insert", icon: <LinkIcon className="size-4" />, run: (ed) => ed.commands.openLinkEditor?.() },
-  { id: "table", label: "Table", group: "Insert", icon: <TableViewIcon className="size-4" />, run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
+  { id: "table", needs: "insertTable", label: "Table", group: "Insert", icon: <TableViewIcon className="size-4" />, run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
   { id: "divider", label: "Divider", group: "Insert", icon: <DividerIcon className="size-4" />, run: (ed) => ed.chain().focus().setHorizontalRule().run() },
-  { id: "callout", label: "Callout", group: "Insert", icon: <QuoteIcon className="size-4" />, run: (ed) => ed.chain().focus().setCallout().run() },
+  { id: "callout", needs: "setCallout", label: "Callout", group: "Insert", icon: <QuoteIcon className="size-4" />, run: (ed) => ed.chain().focus().setCallout().run() },
+  { id: "pageBreak", needs: "setPageBreak", label: "Page break", group: "Insert", icon: <DividerIcon className="size-4" />, run: (ed) => ed.chain().focus().setPageBreak().run() },
 ]
 
 export const SlashCommands = Extension.create({
@@ -2098,9 +2156,11 @@ export const SlashCommands = Extension.create({
         // as Notion's: a name of more than one word is found typed in full
         allowSpaces: true,
         pluginKey: new PluginKey("slashCommands"),
-        items: ({ query }) =>
-          SLASH_ITEMS.filter((item) =>
-            item.label.toLowerCase().includes(query.toLowerCase())
+        items: ({ query, editor }) =>
+          SLASH_ITEMS.filter(
+            (item) =>
+              (!item.needs || offers(editor, item.needs)) &&
+              item.label.toLowerCase().includes(query.toLowerCase())
           ),
         command: ({ editor, range, props }) => {
           editor.chain().focus().deleteRange(range).run()
@@ -2389,6 +2449,18 @@ export const BLOCKS = [
   { value: "columns5", label: "5 columns", Icon: Grid5Icon },
 ] as const
 export type BlockValue = (typeof BLOCKS)[number]["value"]
+
+/** the block styles this editor can make */
+export const blocksOf = (ed: TiptapEditor) =>
+  BLOCKS.filter(({ value }) =>
+    value === "details"
+      ? offers(ed, "setToggleList")
+      : value.startsWith("columns")
+        ? offers(ed, "setColumns")
+        : value === "taskList"
+          ? offers(ed, "toggleTaskList")
+          : true
+  )
 
 /** how many columns the row around the selection has — none, if no row */
 export function columnsAround(ed: TiptapEditor): number {

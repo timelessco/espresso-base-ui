@@ -12,7 +12,7 @@
 //   to-do indent │ link table ⌄ emoji ⌄ │ image ⌄ video ⌄ audio ⌄ file ⌄ │
 //   highlight comment │ ⋯
 import * as React from "react"
-import type { Editor as TiptapEditor } from "@tiptap/core"
+import type { AnyExtension, Editor as TiptapEditor } from "@tiptap/core"
 import { NodeSelection, TextSelection } from "@tiptap/pm/state"
 import { useEditorState } from "@tiptap/react"
 import { BubbleMenu } from "@tiptap/react/menus"
@@ -95,22 +95,32 @@ import {
 } from "@/components/ui/rich-text-editor-icons"
 
 import { EditorContent, EditorProvider } from "./core"
-import { RichTextKit } from "./kit"
+import { RichTextKit, type RichTextKitOptions } from "./kit"
 import { BlockHandle } from "./block-handle"
 import { BlockMarquee } from "./block-select"
 import { ColumnResizer } from "./column-resizer"
 import { LinkClickCard } from "./link-card"
 import { EditorStyles } from "./styles"
 import { TableControls } from "./table-controls"
+import { calculateAspectRatio, processEmbedUrl } from "./embed-utils"
+import { fileSource, uploads } from "./media"
 import {
   activeBlockOf,
   applyBlock,
+  attachmentAttrs,
   BLOCKS,
+  blocksOf,
   DEFAULT_SIZE,
   FONTS,
+  highlightColorOf,
   highlightValue,
   hue,
+  isHighlighted,
+  lineSpacingOf,
+  offers,
   PALETTE,
+  paletteName,
+  textColorOf,
   textValue,
 } from "./extensions"
 
@@ -184,9 +194,12 @@ function ColorPanel({
 }) {
   const active = useEditorState({
     editor,
+    // by the palette's name, however the document keeps the colour
     selector: ({ editor: ed }) => ({
-      text: (ed.getAttributes("textStyle").color as string) ?? null,
-      highlight: (ed.getAttributes("highlight").color as string) ?? null,
+      text: textColorOf(ed),
+      textName: paletteName(textColorOf(ed)),
+      highlight: highlightColorOf(ed),
+      highlightName: paletteName(highlightColorOf(ed)),
     }),
   })
   const swatches = [null, ...PALETTE]
@@ -244,7 +257,7 @@ function ColorPanel({
               aria-label={label(name)}
               title={label(name)}
               aria-pressed={
-                name ? active?.text === textValue(name) : !active?.text
+                name ? active?.textName === name : !active?.text
               }
               onClick={() => pickText(name)}
             >
@@ -267,9 +280,7 @@ function ColorPanel({
               aria-label={label(name)}
               title={label(name)}
               aria-pressed={
-                name
-                  ? active?.highlight === highlightValue(name)
-                  : !active?.highlight
+                name ? active?.highlightName === name : !active?.highlight
               }
               onClick={() => pickHighlight(name)}
             />
@@ -392,9 +403,7 @@ function RichTextToolbar({
         const n = raw ? parseInt(raw, 10) : NaN
         return Number.isFinite(n) ? n : baseSizeAt(ed)
       })(),
-      spacing:
-        (ed.getAttributes("textStyle").lineHeight as string | undefined) ??
-        null,
+      spacing: lineSpacingOf(ed),
       bold: ed.isActive("bold"),
       italic: ed.isActive("italic"),
       underline: ed.isActive("underline"),
@@ -405,7 +414,7 @@ function RichTextToolbar({
       ordered: ed.isActive("orderedList"),
       todo: ed.isActive("taskList"),
       link: ed.isActive("link"),
-      highlight: ed.isActive("highlight"),
+      highlight: isHighlighted(ed),
       subscript: ed.isActive("subscript"),
       superscript: ed.isActive("superscript"),
       aligns: ALIGNS.map((a) => ed.isActive({ textAlign: a.value })),
@@ -418,10 +427,13 @@ function RichTextToolbar({
   const chain = () => {
     const { selection, doc } = editor.state
     if (selection instanceof NodeSelection) {
+      // brought into view, as a step made on purpose: a bare step off a
+      // selected player is taken for the browser's misreading and refused
+      // (AtomSelection), and the insert would then replace the player
       editor.view.dispatch(
-        editor.state.tr.setSelection(
-          TextSelection.near(doc.resolve(selection.to))
-        )
+        editor.state.tr
+          .setSelection(TextSelection.near(doc.resolve(selection.to)))
+          .scrollIntoView()
       )
     }
     return editor.chain().focus()
@@ -430,6 +442,10 @@ function RichTextToolbar({
   const activeBlockLabel = engaged
     ? (BLOCKS.find((b) => b.value === active?.block)?.label ?? "Text")
     : "Text"
+  // what this editor was given: a block the kit was configured without, or
+  // one the document's format has no place for, is not listed
+  const has = (what: string) => offers(editor, what)
+  const blocks = blocksOf(editor)
 
   const audioRef = React.useRef<HTMLInputElement>(null)
   const videoRef = React.useRef<HTMLInputElement>(null)
@@ -454,18 +470,27 @@ function RichTextToolbar({
     if (!url) return
     const c = chain()
     if (d.kind === "video") {
-      if (/youtube\.com|youtu\.be/.test(url)) c.setYoutubeVideo({ src: url }).run()
-      else c.insertContent({ type: "video", attrs: { src: url } }).run()
+      const youtube = /youtube\.com|youtu\.be/.test(url)
+      if (youtube && has("setYoutubeVideo")) c.setYoutubeVideo({ src: url }).run()
+      else if (youtube && has("iframe")) {
+        // a document with no player of its own for it: the player's frame
+        const src = processEmbedUrl(url)
+        const shape = calculateAspectRatio(src)
+        c.insertContent({
+          type: "iframe",
+          attrs: { src, aspectRatio: shape.height / shape.width },
+        }).run()
+      } else c.insertContent({ type: "video", attrs: { src: url } }).run()
     } else if (d.kind === "audio")
       c.insertContent({ type: "audio", attrs: { src: url } }).run()
     else
       c
         .insertContent({
           type: "attachment",
-          attrs: {
-            href: url,
+          attrs: attachmentAttrs(editor, {
+            address: url,
             fileName: d.name.trim() || url.split("/").pop() || "file",
-          },
+          }),
         })
         .run()
     setUrlDialog(null)
@@ -478,10 +503,11 @@ function RichTextToolbar({
       if (file) insert(file)
       event.target.value = ""
     }
+  // the file's address: where the kit's `upload` puts it, or the file itself
   const asDataURL = (file: File, use: (src: string) => void) => {
-    const reader = new FileReader()
-    reader.onload = () => use(reader.result as string)
-    reader.readAsDataURL(file)
+    void fileSource(editor, file)
+      .then(use)
+      .catch(() => {})
   }
 
   const mediaMenu = (
@@ -547,21 +573,30 @@ function RichTextToolbar({
           <DropdownMenuContent align="start" sideOffset={4}>
             <DropdownMenuGroup>
             <DropdownMenuLabel>Media</DropdownMenuLabel>
+            {has("insertImageSlot") && (
             <DropdownMenuItem onClick={() => chain().insertImageSlot().run()}>
               <ImageIcon className="size-4" /> Image
             </DropdownMenuItem>
+            )}
+            {has("video") && (
             <DropdownMenuItem onClick={() => videoRef.current?.click()}>
               <VideoIcon className="size-4" /> Video
             </DropdownMenuItem>
+            )}
+            {has("audio") && (
             <DropdownMenuItem onClick={() => audioRef.current?.click()}>
               <AudioWavesIcon className="size-4" /> Audio
             </DropdownMenuItem>
+            )}
+            {has("attachment") && (
             <DropdownMenuItem onClick={() => attachRef.current?.click()}>
               <FileUploadIcon className="size-4" /> File
             </DropdownMenuItem>
+            )}
             {/* the file's embed card, as /embed raises it — once the menu
                 has shut: shutting, it hands focus back to its trigger, and
                 the card, raised already, would take that as a press outside */}
+            {has("insertEmbedSlot") && (
             <DropdownMenuItem
               onClick={() =>
                 setTimeout(() => chain().insertEmbedSlot().run(), 200)
@@ -569,10 +604,12 @@ function RichTextToolbar({
             >
               <GroupIcon className="size-4" /> Embed
             </DropdownMenuItem>
+            )}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
             <DropdownMenuLabel>Blocks</DropdownMenuLabel>
+            {has("insertTable") && (
             <DropdownMenuItem
               onClick={() =>
                 chain()
@@ -582,6 +619,7 @@ function RichTextToolbar({
             >
               <TableViewIcon className="size-4" /> Table
             </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={() => chain().toggleCodeBlock().run()}>
               <CodeIcon className="size-4" /> Code block
             </DropdownMenuItem>
@@ -591,13 +629,24 @@ function RichTextToolbar({
             <DropdownMenuItem onClick={() => chain().setHorizontalRule().run()}>
               <DividerIcon className="size-4" /> Divider
             </DropdownMenuItem>
+            {has("setCallout") && (
             <DropdownMenuItem onClick={() => chain().setCallout().run()}>
               <QuoteIcon className="size-4" /> Callout
             </DropdownMenuItem>
+            )}
+            {has("setToggleList") && (
             <DropdownMenuItem onClick={() => applyBlock(chain(), "details")}>
               <SmallRightIcon className="size-4" /> Toggle list
             </DropdownMenuItem>
+            )}
+            {has("setPageBreak") && (
+            <DropdownMenuItem onClick={() => chain().setPageBreak().run()}>
+              <DividerIcon className="size-4" /> Page break
+            </DropdownMenuItem>
+            )}
             </DropdownMenuGroup>
+            {has("insertColumns") && (
+            <>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
             <DropdownMenuLabel>Layout</DropdownMenuLabel>
@@ -617,6 +666,8 @@ function RichTextToolbar({
               </DropdownMenuSubContent>
             </DropdownMenuSub>
             </DropdownMenuGroup>
+            </>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
 
@@ -634,7 +685,7 @@ function RichTextToolbar({
                     so the select is as wide as the longest and the controls
                     after it hold still as the caret moves */}
                 <span className="grid justify-items-start text-left text-base leading-4">
-                  {BLOCKS.map((item) => (
+                  {blocks.map((item) => (
                     <span
                       key={item.value}
                       aria-hidden={item.label !== activeBlockLabel || undefined}
@@ -652,7 +703,7 @@ function RichTextToolbar({
             }
           />
           <DropdownMenuContent align="start" sideOffset={4}>
-            {BLOCKS.map((item) => (
+            {blocks.map((item) => (
               <DropdownMenuItem
                 key={item.value}
                 data-selected={
@@ -865,6 +916,7 @@ function RichTextToolbar({
             >
               <NumberedListIcon className="size-4" /> Numbered list
             </DropdownMenuItem>
+            {has("toggleTaskList") && (
             <DropdownMenuItem
               data-selected={active?.todo || undefined}
               className="data-selected:bg-secondary"
@@ -872,6 +924,7 @@ function RichTextToolbar({
             >
               <TodoIcon className="size-4" /> To-do list
             </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
         {/* alignment */}
@@ -904,6 +957,7 @@ function RichTextToolbar({
           </DropdownMenuContent>
         </DropdownMenu>
         {/* line spacing */}
+        {has("setLineHeight") && (
         <DropdownMenu>
           <DropdownMenuTrigger
             disabled={disabled}
@@ -938,6 +992,8 @@ function RichTextToolbar({
             ))}
           </DropdownMenuContent>
         </DropdownMenu>
+        )}
+        {has("toggleTaskList") && (
         <BarTooltip label="To-do list">
           <button
             type="button"
@@ -951,6 +1007,7 @@ function RichTextToolbar({
             <TodoIcon className="size-4" />
           </button>
         </BarTooltip>
+        )}
         <BarTooltip label="Indent">
           <button
             type="button"
@@ -982,6 +1039,7 @@ function RichTextToolbar({
           </button>
         </BarTooltip>
         {/* table */}
+        {has("insertTable") && (
         <DropdownMenu open={tableMenuOpen} onOpenChange={setTableMenuOpen}>
           <DropdownMenuTrigger
             disabled={disabled}
@@ -1001,6 +1059,7 @@ function RichTextToolbar({
             />
           </DropdownMenuContent>
         </DropdownMenu>
+        )}
         {/* emoji */}
         <EmojiPicker
           onValueChange={(emoji) => chain().insertContent(emoji).run()}
@@ -1024,6 +1083,7 @@ function RichTextToolbar({
         <span className="rte-tb-divider" aria-hidden="true" />
 
         {/* image: the slot */}
+        {has("insertImageSlot") && (
         <BarTooltip label="Add image">
           <button
             type="button"
@@ -1035,18 +1095,23 @@ function RichTextToolbar({
             <ImageIcon className="size-4" />
           </button>
         </BarTooltip>
-        {mediaMenu("Video", VideoIcon, "video", () =>
-          videoRef.current?.click()
         )}
-        {mediaMenu("Audio", AudioWavesIcon, "audio", () =>
-          audioRef.current?.click()
-        )}
-        {mediaMenu("File", FileUploadIcon, "file", () =>
-          attachRef.current?.click()
-        )}
+        {has("video") &&
+          mediaMenu("Video", VideoIcon, "video", () =>
+            videoRef.current?.click()
+          )}
+        {has("audio") &&
+          mediaMenu("Audio", AudioWavesIcon, "audio", () =>
+            audioRef.current?.click()
+          )}
+        {has("attachment") &&
+          mediaMenu("File", FileUploadIcon, "file", () =>
+            attachRef.current?.click()
+          )}
 
         <span className="rte-tb-divider" aria-hidden="true" />
 
+        {has("toggleHighlight") && (
         <BarTooltip label="Highlight">
           <button
             type="button"
@@ -1062,6 +1127,8 @@ function RichTextToolbar({
             <HighlightIcon className="size-4" />
           </button>
         </BarTooltip>
+        )}
+        {onComment && (
         <BarTooltip label="Comment">
           <button
             type="button"
@@ -1073,6 +1140,7 @@ function RichTextToolbar({
             <Comment1Icon className="size-4" />
           </button>
         </BarTooltip>
+        )}
 
         <span className="rte-tb-divider" aria-hidden="true" />
 
@@ -1087,6 +1155,7 @@ function RichTextToolbar({
             }
           />
           <DropdownMenuContent align="end" sideOffset={4}>
+            {has("toggleSuperscript") && (
             <DropdownMenuItem
               data-selected={active?.superscript || undefined}
               className="data-selected:bg-secondary"
@@ -1094,6 +1163,8 @@ function RichTextToolbar({
             >
               <SuperscriptIcon className="size-4" /> Superscript
             </DropdownMenuItem>
+            )}
+            {has("toggleSubscript") && (
             <DropdownMenuItem
               data-selected={active?.subscript || undefined}
               className="data-selected:bg-secondary"
@@ -1101,6 +1172,7 @@ function RichTextToolbar({
             >
               <SubscriptIcon className="size-4" /> Subscript
             </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               onClick={() => chain().unsetAllMarks().clearNodes().run()}
             >
@@ -1132,14 +1204,19 @@ function RichTextToolbar({
           type="file"
           accept="audio/*"
           className="hidden"
-          onChange={takeFile((file) =>
-            chain()
-              .insertContent({
-                type: "audio",
-                attrs: { src: URL.createObjectURL(file), title: file.name },
-              })
-              .run()
-          )}
+          onChange={takeFile((file) => {
+            const place = (src: string) =>
+              chain()
+                .insertContent({
+                  type: "audio",
+                  attrs: { src, title: file.name },
+                })
+                .run()
+            // where the kit says files go, when it says; else played from
+            // the file itself, for as long as the page is open
+            if (uploads(editor)) asDataURL(file, place)
+            else place(URL.createObjectURL(file))
+          })}
         />
         <input
           ref={attachRef}
@@ -1151,12 +1228,12 @@ function RichTextToolbar({
               chain()
                 .insertContent({
                   type: "attachment",
-                  attrs: {
-                    href: src,
+                  attrs: attachmentAttrs(editor, {
+                    address: src,
                     fileName: file.name,
                     fileSize: file.size,
                     mimeType: file.type,
-                  },
+                  }),
                 })
                 .run()
             )
@@ -1271,7 +1348,7 @@ function SelectionBar({ editor }: { editor: TiptapEditor }) {
       strike: ed.isActive("strike"),
       link: ed.isActive("link"),
       coloured: !!ed.getAttributes("textStyle").color,
-      highlighted: ed.isActive("highlight"),
+      highlighted: isHighlighted(ed),
       alignLeft: ed.isActive({ textAlign: "left" }),
       alignCenter: ed.isActive({ textAlign: "center" }),
       alignRight: ed.isActive({ textAlign: "right" }),
@@ -1330,7 +1407,7 @@ function SelectionBar({ editor }: { editor: TiptapEditor }) {
           sideOffset={10}
           className="w-[180px] rounded-[10px] shadow-elevation-xl"
         >
-          {BLOCKS.map((item) => (
+          {blocksOf(editor).map((item) => (
             <DropdownMenuItem
               key={item.value}
               data-selected={active?.block === item.value || undefined}
@@ -1474,6 +1551,26 @@ const docClassName = cn(
   "[&_.ProseMirror_video]:my-2 [&_.ProseMirror_video]:w-full [&_.ProseMirror_video]:rounded-lg"
 )
 
+/** hands the editor to whoever asked for it, once it is there, and takes
+ * it back as it goes */
+function EditorHandOver({
+  editor,
+  to,
+}: {
+  editor: TiptapEditor | null
+  to: (editor: TiptapEditor | null) => void
+}) {
+  const toRef = React.useRef(to)
+  React.useEffect(() => {
+    toRef.current = to
+  })
+  React.useEffect(() => {
+    toRef.current(editor)
+    return () => toRef.current(null)
+  }, [editor])
+  return null
+}
+
 export interface CommentReply {
   who: string
   image?: string
@@ -1496,6 +1593,35 @@ export interface RichTextEditorProps {
   initialComments?: CommentThread[]
   /** who a sent reply is from */
   commenter?: { who: string; image?: string }
+  /** how it stands: a card of its own (the default), or the whole of the
+   * place it is given, with no edge or corners of its own */
+  variant?: "card" | "page"
+  /** the kit's own options: the document's format, where its files go,
+   * which blocks it carries */
+  kit?: RichTextKitOptions
+  /** extensions beside the kit: a document written with others, its
+   * carets, marks of the app's own */
+  extensions?: AnyExtension[]
+  /** the comments are the app's: the bar's Comment asks for one on the
+   * selection, and the editor keeps no threads of its own */
+  onComment?: (editor: TiptapEditor) => void
+  /** the editor, once it is there (and null when it goes) */
+  onEditor?: (editor: TiptapEditor | null) => void
+  /** what stands over the document, in its column: a notice, its tabs */
+  lead?: React.ReactNode | ((editor: TiptapEditor) => React.ReactNode)
+  /** the document's name, for those who hear the page */
+  label?: string
+  /** the page's own type, where it is not the editor's: its face, its
+   * size (px), its line height, the room over and under a paragraph (px),
+   * and a wider column */
+  page?: {
+    fontFamily?: string
+    fontSize?: number
+    lineHeight?: number
+    spaceBefore?: number
+    spaceAfter?: number
+    wide?: boolean
+  }
 }
 
 export function RichTextEditor({
@@ -1506,7 +1632,26 @@ export function RichTextEditor({
   onChange,
   initialComments,
   commenter,
+  variant = "card",
+  kit,
+  extensions,
+  onComment,
+  onEditor,
+  lead,
+  label,
+  page,
 }: RichTextEditorProps) {
+  // the page's own type, as the stylesheet reads it (styles.tsx)
+  const pageStyle = page
+    ? ({
+        ...(page.fontFamily && { "--rte-font-family": page.fontFamily }),
+        ...(page.fontSize && { "--rte-font-size": `${page.fontSize}px` }),
+        ...(page.lineHeight && { "--rte-line-height": page.lineHeight }),
+        ...(page.spaceBefore && { "--rte-space-before": `${page.spaceBefore}px` }),
+        ...(page.spaceAfter && { "--rte-space-after": `${page.spaceAfter}px` }),
+      } as React.CSSProperties)
+    : undefined
+  const column = page?.wide ? "max-w-[1000px]" : "max-w-[700px]"
   // ---- comments: a thread per amber run, shown beside the selection
   const [threads, setThreads] = React.useState<CommentThread[]>(
     () => initialComments ?? []
@@ -1590,30 +1735,66 @@ export function RichTextEditor({
     setOpenThread(null)
   }
 
+  // what the editor is made with is settled as it opens, and the list
+  // made once: a new one each render would be taken by the editor as a
+  // change to its options
+  const [made] = React.useState({ kit, extensions })
+  const all = React.useMemo(
+    () => [
+      RichTextKit.configure({
+        ...made.kit,
+        placeholder:
+          made.kit?.placeholder === false
+            ? false
+            : { placeholder, ...made.kit?.placeholder },
+      }),
+      ...(made.extensions ?? []),
+    ],
+    [made, placeholder]
+  )
   return (
     <EditorProvider
-      extensions={[RichTextKit.configure({ placeholder: { placeholder } })]}
+      extensions={all}
       content={content}
       editable={editable}
       onUpdate={onChange}
       deps={[placeholder]}
+      label={label}
     >
       {(editor) => {
         editorRef.current = editor
+        // the kit's own comment runs, or the app's; a document that keeps
+        // neither has no Comment on its bar
+        const ownComments = !!editor && offers(editor, "setComment")
         return (
           <div
             ref={stageRef}
             data-slot="rich-text-editor"
             {...(!editable && { "data-readonly": "" })}
+            data-variant={variant}
+            {...(page && { "data-page": "", style: pageStyle })}
             className={cn(
-              "rte relative flex min-h-0 w-full max-w-[1300px] min-w-0 flex-col overflow-hidden rounded-2xl border border-border-soft bg-background",
+              "rte relative flex min-h-0 w-full min-w-0 flex-col overflow-hidden bg-background",
+              variant === "card"
+                ? "max-w-[1300px] rounded-2xl border border-border-soft"
+                : "flex-1",
               !editable && "is-readonly",
               className
             )}
           >
             <EditorStyles />
+            {onEditor && <EditorHandOver editor={editor} to={onEditor} />}
             {editor && editable && (
-              <RichTextToolbar editor={editor} onComment={comment} />
+              <RichTextToolbar
+                editor={editor}
+                onComment={
+                  onComment
+                    ? () => onComment(editor)
+                    : ownComments
+                      ? comment
+                      : undefined
+                }
+              />
             )}
             {editor && editable && <BlockHandle editor={editor} />}
             {editor && editable && <TableControls editor={editor} />}
@@ -1643,13 +1824,24 @@ export function RichTextEditor({
               data-slot="rich-text-editor-scroll"
               className="min-h-0 flex-1 overflow-y-auto"
             >
-              <div className="px-4 py-8 sm:px-8" onClick={onEditorClick}>
+              <div
+                className="px-4 py-8 sm:px-8"
+                onClick={ownComments ? onEditorClick : undefined}
+              >
+                {editor && lead && (
+                  <div
+                    data-slot="rich-text-editor-lead"
+                    className={cn(
+                      "mx-auto mb-4 flex w-full flex-col gap-4 empty:hidden",
+                      column
+                    )}
+                  >
+                    {typeof lead === "function" ? lead(editor) : lead}
+                  </div>
+                )}
                 <EditorContent
                   editor={editor}
-                  className={cn(
-                    "rte-doc mx-auto w-full max-w-[700px]",
-                    docClassName
-                  )}
+                  className={cn("rte-doc mx-auto w-full", column, docClassName)}
                 />
               </div>
             </div>
