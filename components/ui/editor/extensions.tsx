@@ -1948,6 +1948,9 @@ export const SuggestionList = React.forwardRef<
     ref,
     () => ({
       onKeyDown: ({ event }) => {
+        // nothing found, nothing shown: the keys are the text's again (a
+        // "/" in a line pasted or typed mid-sentence must not swallow Enter)
+        if (!items.length) return false
         if (event.key === "ArrowDown") {
           setIndex((i) => (i + 1) % Math.max(1, items.length))
           return true
@@ -2485,10 +2488,25 @@ export function activeBlockOf(ed: TiptapEditor): BlockValue {
   return "paragraph"
 }
 
+/**
+ * Out of the quote it's in, first: a line of a quote made text or a heading
+ * leaves the quote (which is split around it), as it would be in Notion —
+ * left in, it would still read as quoted, and "Text" would change nothing.
+ */
+function outOfQuote(chain: ChainedCommands) {
+  return chain.command(({ tr, commands }) => {
+    const { $from } = tr.selection
+    for (let d = $from.depth; d > 0; d--)
+      if ($from.node(d).type.name === "blockquote")
+        return commands.lift("blockquote")
+    return true
+  })
+}
+
 export function applyBlock(chain: ChainedCommands, value: BlockValue) {
-  if (value === "paragraph") chain.setParagraph().run()
+  if (value === "paragraph") outOfQuote(chain).setParagraph().run()
   else if (value.startsWith("h"))
-    chain
+    outOfQuote(chain)
       .toggleHeading({ level: Number(value[1]) as 1 | 2 | 3 | 4 | 5 | 6 })
       .run()
   else if (value === "bulletList") chain.toggleBulletList().run()
