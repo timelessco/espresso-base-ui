@@ -35,7 +35,7 @@ import { ReactNodeViewRenderer } from "@tiptap/react"
 import { BlockSelect } from "./block-select"
 import { frappeFormat } from "./frappe"
 import { LinkEditor } from "./link-card"
-import { EmbedView, ImageView } from "./media"
+import { EmbedView, ImageView, Uploading } from "./media"
 import {
   Attachment,
   LinkPaste,
@@ -195,6 +195,7 @@ export const RichTextKit = Extension.create<
         MediaKeys,
         SmoothBlocks,
         BlockSelect,
+        Uploading,
       ]
       // the kit's own blocks, beside the format's, where they are asked for
       if (options.ownBlocks) {
@@ -232,6 +233,7 @@ export const RichTextKit = Extension.create<
         ...(options.undoRedo === false && { undoRedo: false }),
       }),
       TextStyle,
+      Uploading,
     ]
     if (options.color !== false) extensions.push(Color)
     if (options.fontFamily !== false) extensions.push(FontFamily)

@@ -1337,7 +1337,14 @@ function ColorSelect({
 }
 
 /** the floating bar over a run of text, as the file draws it (35728:87337) */
-function SelectionBar({ editor }: { editor: TiptapEditor }) {
+function SelectionBar({
+  editor,
+  onComment,
+}: {
+  editor: TiptapEditor
+  /** a comment on the words chosen, where the page takes comments */
+  onComment?: () => void
+}) {
   const active = useEditorState({
     editor,
     selector: ({ editor: ed }) => ({
@@ -1510,6 +1517,19 @@ function SelectionBar({ editor }: { editor: TiptapEditor }) {
         active?.alignRight,
         () => chain().setTextAlign("right").run(),
         <AlignRightIcon className="size-3.5" />
+      )}
+
+      {/* a comment on what's chosen, as the toolbar's: last, after its own rule */}
+      {onComment && (
+        <>
+          <span className="rte-bubble-divider" aria-hidden="true" />
+          {button(
+            "Comment",
+            undefined,
+            onComment,
+            <Comment1Icon className="size-3.5" />
+          )}
+        </>
       )}
     </div>
   )
@@ -1766,6 +1786,13 @@ export function RichTextEditor({
         // the kit's own comment runs, or the app's; a document that keeps
         // neither has no Comment on its bar
         const ownComments = !!editor && offers(editor, "setComment")
+        // the same comment from the toolbar and from the bar over a selection
+        const commentHere =
+          editor && onComment
+            ? () => onComment(editor)
+            : ownComments
+              ? comment
+              : undefined
         return (
           <div
             ref={stageRef}
@@ -1785,16 +1812,7 @@ export function RichTextEditor({
             <EditorStyles />
             {onEditor && <EditorHandOver editor={editor} to={onEditor} />}
             {editor && editable && (
-              <RichTextToolbar
-                editor={editor}
-                onComment={
-                  onComment
-                    ? () => onComment(editor)
-                    : ownComments
-                      ? comment
-                      : undefined
-                }
-              />
+              <RichTextToolbar editor={editor} onComment={commentHere} />
             )}
             {editor && editable && <BlockHandle editor={editor} />}
             {editor && editable && <TableControls editor={editor} />}
@@ -1817,7 +1835,7 @@ export function RichTextEditor({
                 }}
                 className="z-60"
               >
-                <SelectionBar editor={editor} />
+                <SelectionBar editor={editor} onComment={commentHere} />
               </BubbleMenu>
             )}
             <div

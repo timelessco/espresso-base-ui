@@ -492,8 +492,14 @@ export const editorVariants = cva(
         // show on the page, so it takes the Input's themed outline
         card: "bg-background shadow-[0px_0px_1px_0px_rgba(0,0,0,0.45),0px_1px_2px_0px_rgba(0,0,0,0.1)] not-data-disabled:focus-within:ring-2 not-data-disabled:focus-within:ring-[rgba(201,201,201,0.9)] dark:shadow-default dark:not-data-disabled:hover:shadow-raised dark:not-data-disabled:focus-within:ring-ring",
       },
+      // the editor's own size, or the Input's md one (32px, its corners)
+      // for a field that sits in a row of md controls
+      size: {
+        default: "",
+        md: "rounded-md",
+      },
     },
-    defaultVariants: { variant: "outline" },
+    defaultVariants: { variant: "outline", size: "default" },
   }
 )
 
@@ -532,6 +538,9 @@ export interface EditorProps {
   /** with `grow`, how tall it opens: two lines (the default), or one, for
    * a reply's field in a thread */
   opens?: "two-lines" | "one-line"
+  /** the editor's own size, or `md`: the Input's md, 32px a line, for a
+   * field in a row of md controls (a comment's) */
+  size?: "default" | "md"
   /** a key pressed in the text; true takes it from the editor (Enter to send, say) */
   onKeyDown?: (event: KeyboardEvent, editor: TiptapEditor) => boolean | void
   onBlur?: () => void
@@ -567,6 +576,7 @@ export function Editor({
   actions,
   grow = false,
   opens = "two-lines",
+  size = "default",
   maxHeight = 240,
   onKeyDown,
   onBlur,
@@ -632,6 +642,7 @@ export function Editor({
           actions={actions}
           grow={grow}
           opens={opens}
+          size={size}
           maxHeight={maxHeight}
           onKeyDown={onKeyDown}
           onBlur={onBlur}
@@ -660,6 +671,7 @@ function EditorField({
   actions,
   grow,
   opens,
+  size,
   maxHeight,
   onKeyDown,
   onBlur,
@@ -682,6 +694,7 @@ function EditorField({
   actions?: EditorProps["actions"]
   grow: boolean
   opens: "two-lines" | "one-line"
+  size: "default" | "md"
   maxHeight: number
   onKeyDown?: EditorProps["onKeyDown"]
   onBlur?: () => void
@@ -796,9 +809,10 @@ function EditorField({
       ref={boxRef}
       data-slot="editor"
       data-variant={variant}
+      data-size={size}
       {...(disabled && { "data-disabled": "" })}
       className={cn(
-        editorVariants({ variant }),
+        editorVariants({ variant, size }),
         toolbar !== "none" && variant !== "ghost" && !grow && height === null && "h-[180px]",
         disabled && "opacity-50",
         className
@@ -823,6 +837,8 @@ function EditorField({
         style={grow ? { maxHeight, height: fit?.height } : undefined}
         className={cn(
           "min-h-0 flex-1 cursor-text overflow-y-auto px-3 py-2",
+          // the Input's md: 10px in, a 21px line in 32
+          size === "md" && "px-2.5 py-1.25",
           // the text at its own height, to measure; the box eases between
           // heights, clipping (not scrolling) the text while it does
           grow && "flex-none [&_.ProseMirror]:min-h-0 transition-[height] duration-150 ease-out motion-reduce:transition-none",
@@ -833,7 +849,9 @@ function EditorField({
             (card
               ? "px-2.5 pt-2.5 pb-8"
               : opens === "one-line"
-                ? "min-h-9"
+                ? size === "md"
+                  ? "min-h-8"
+                  : "min-h-9"
                 : "min-h-[58px]"),
           disabled && "cursor-default",
           variant === "ghost" && "overflow-visible",
