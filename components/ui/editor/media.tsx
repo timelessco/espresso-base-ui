@@ -7,8 +7,14 @@
 // player bar (AudioNodeView) and the attachment row (AttachmentNodeView).
 import * as React from "react"
 import { createRoot } from "react-dom/client"
-import type { Editor as TiptapEditor } from "@tiptap/core"
-import { NodeSelection, type Transaction } from "@tiptap/pm/state"
+import { Extension, type Editor as TiptapEditor } from "@tiptap/core"
+import {
+  NodeSelection,
+  Plugin,
+  PluginKey,
+  type Transaction,
+} from "@tiptap/pm/state"
+import { Decoration, DecorationSet } from "@tiptap/pm/view"
 import {
   NodeViewWrapper,
   type NodeViewProps,
@@ -46,6 +52,7 @@ import { isSafeUrl } from "./url-safety"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Spinner } from "@/components/ui/spinner"
 import {
   Dialog,
   DialogContent,
@@ -133,10 +140,145 @@ const uploadOf = (editor: TiptapEditor) =>
 /** whether the kit was told where files go */
 export const uploads = (editor: TiptapEditor) => !!uploadOf(editor)
 
-export function fileSource(editor: TiptapEditor, file: File): Promise<string> {
+/**
+ * The file's address: where the kit's `upload` puts it, or the file itself.
+ * While it goes up, a chip says so where it will stand (`at`, or the
+ * caret): drawn over the page, never written into the document, so it is
+ * neither saved nor seen by anyone else. Failed, it says that for a while.
+ */
+export function fileSource(
+  editor: TiptapEditor,
+  file: File,
+  at?: number
+): Promise<string> {
   const upload = uploadOf(editor)
-  return upload ? upload(file) : readAsDataURL(file)
+  // read in the page, it's there at once: nothing to wait for
+  if (!upload) return readAsDataURL(file)
+  const shown = !!uploadingKey.get(editor.state)
+  if (!shown) return upload(file)
+  const id = `upload-${++uploadCount}`
+  const tell = (meta: UploadingMeta) => {
+    if (editor.isDestroyed) return
+    editor.view.dispatch(
+      editor.state.tr
+        .setMeta(uploadingKey, meta)
+        .setMeta("addToHistory", false)
+    )
+  }
+  tell({ add: { id, pos: at ?? editor.state.selection.from, name: file.name } })
+  return upload(file).then(
+    (src) => {
+      tell({ done: id })
+      return src
+    },
+    (error: unknown) => {
+      tell({ fail: id })
+      window.setTimeout(() => tell({ done: id }), UPLOAD_FAILED_FOR)
+      throw error
+    }
+  )
 }
+
+/* ------------------------------ uploads under way ---------------------------
+ * A chip where each file on its way up will go: Espresso's spinner and the
+ * file's name, muted, on one line; a failed one says so in its place for a
+ * few seconds. A widget, so it moves with the text typed around it.
+ */
+type UploadingMeta =
+  | { add: { id: string; pos: number; name: string } }
+  | { done: string }
+  | { fail: string }
+
+const uploadingKey = new PluginKey<DecorationSet>("rteUploading")
+let uploadCount = 0
+/** how long a failed upload's chip stays */
+const UPLOAD_FAILED_FOR = 4000
+
+function UploadChip({ name, failed }: { name: string; failed: boolean }) {
+  return (
+    <span
+      role="status"
+      className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-muted px-2 py-1 align-middle text-sm text-muted-foreground"
+    >
+      {failed ? (
+        <CircleAlertIcon className="size-3.5 shrink-0 text-destructive" />
+      ) : (
+        <Spinner />
+      )}
+      <span className="truncate">
+        {failed ? `Couldn’t upload ${name}` : `Uploading ${name}…`}
+      </span>
+    </span>
+  )
+}
+
+function uploadChipAt(pos: number, id: string, name: string, failed: boolean) {
+  return Decoration.widget(
+    pos,
+    () => {
+      // a new element each drawing: one shared between drawings is never
+      // put back once the view lets go of it
+      const host = document.createElement("span")
+      host.className = "rte-uploading"
+      host.contentEditable = "false"
+      const root = createRoot(host)
+      root.render(<UploadChip name={name} failed={failed} />)
+      ;(host as HTMLElement & { unmount?: () => void }).unmount = () =>
+        window.setTimeout(() => root.unmount())
+      return host
+    },
+    {
+      key: `${id}:${failed ? "failed" : "up"}`,
+      side: -1,
+      ignoreSelection: true,
+      uploadId: id,
+      name,
+      destroy: (node: Node) =>
+        (node as HTMLElement & { unmount?: () => void }).unmount?.(),
+    }
+  )
+}
+
+export const Uploading = Extension.create({
+  name: "uploading",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<DecorationSet>({
+        key: uploadingKey,
+        state: {
+          init: () => DecorationSet.empty,
+          apply(tr, chips) {
+            chips = chips.map(tr.mapping, tr.doc)
+            const meta = tr.getMeta(uploadingKey) as UploadingMeta | undefined
+            if (!meta) return chips
+            if ("add" in meta) {
+              const { id, pos, name } = meta.add
+              const at = Math.max(0, Math.min(pos, tr.doc.content.size))
+              return chips.add(tr.doc, [uploadChipAt(at, id, name, false)])
+            }
+            const id = "done" in meta ? meta.done : meta.fail
+            const found = chips.find(
+              undefined,
+              undefined,
+              (spec) => spec.uploadId === id
+            )
+            // (read before it's let go: `remove` empties the list it's given)
+            const was = found[0]
+            chips = chips.remove(found)
+            if ("fail" in meta && was)
+              chips = chips.add(tr.doc, [
+                uploadChipAt(was.from, id, was.spec.name as string, true),
+              ])
+            return chips
+          },
+        },
+        props: {
+          decorations: (state) => uploadingKey.getState(state),
+        },
+      }),
+    ]
+  },
+})
 
 function probeImageDimensions(
   src: string
@@ -440,7 +582,8 @@ export function EmbedSourceCard({
             disabled={uploading}
             onClick={chooseFile}
           >
-            Upload file
+            {uploading && <Spinner />}
+            {uploading ? "Uploading…" : "Upload file"}
           </Button>
           <p className={hintClass(error)} role={error ? "alert" : undefined}>
             {error || "A PDF off your disk, shown in the page"}
@@ -474,7 +617,7 @@ export function ImageSlotView(props: NodeViewProps) {
   }
 
   const takeFile = async (file: File) => {
-    const src = await fileSource(editor, file)
+    const src = await fileSource(editor, file, range()?.from)
     const r = range()
     if (!r) return
     const { width, height } = await probeImageDimensions(src).catch(() => ({
@@ -599,7 +742,10 @@ export function EmbedSlotView(props: NodeViewProps) {
           className={slotPopoverClass}
         >
           <EmbedSourceCard
-            read={(file) => fileSource(editor, file)}
+            read={(file) => {
+              const pos = getPos()
+              return fileSource(editor, file, typeof pos === "number" ? pos : undefined)
+            }}
             onLink={(e) => {
               setOpen(false)
               takeLink(e)
@@ -703,7 +849,7 @@ export function openImageSourcePopup(
         onFile={(file) => {
           const target = at()
           close()
-          void fileSource(editor, file)
+          void fileSource(editor, file, target)
             .then((src) => take(target, { src }))
             .catch(() => {})
         }}
@@ -763,7 +909,7 @@ export function openImageInsertPopup(
         onFile={(file) => {
           const target = at()
           close()
-          void fileSource(editor, file)
+          void fileSource(editor, file, target)
             .then(async (src) => {
               const size = await probeImageDimensions(src).catch(() => null)
               take(target, size?.width ? { src, ...size } : { src })
@@ -792,7 +938,7 @@ export function openEmbedInsertPopup(
     editor.state.selection.from,
     (close, at) => (
       <EmbedSourceCard
-        read={(file) => fileSource(editor, file)}
+        read={(file) => fileSource(editor, file, at())}
         onLink={(embed) => {
           const target = at()
           close()
@@ -822,7 +968,7 @@ export function openEmbedSourcePopup(
     (close, at) => (
       <EmbedSourceCard
         initial={initial}
-        read={(file) => fileSource(editor, file)}
+        read={(file) => fileSource(editor, file, at())}
         onLink={(embed) => {
           const target = at()
           close()
@@ -2358,7 +2504,7 @@ export function VideoView(props: NodeViewProps) {
   const replace = async () => {
     const [file] = await pickFiles({ accept: "video/*" })
     if (!file) return
-    const next = await fileSource(editor, file)
+    const next = await fileSource(editor, file, at() ?? undefined)
     updateAttributes({ src: next, title: file.name })
   }
   const duplicate = () => {
