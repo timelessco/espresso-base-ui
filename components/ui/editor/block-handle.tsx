@@ -972,6 +972,12 @@ export function BlockHandle({ editor }: { editor: TiptapEditor }) {
       const run = d.source.run
       // a run stands beside a block as a new cell — never one holding a row
       // itself, for a row is no column's block
+      // an empty line makes no column, nor has one made beside it: dropped
+      // at a block's edge, it goes above or below it
+      const blank = (at: number) => {
+        const node = editor.state.doc.nodeAt(at)
+        return !!node?.isTextblock && node.content.size === 0
+      }
       const runSideable =
         !!run &&
         sideable(el) &&
@@ -981,7 +987,9 @@ export function BlockHandle({ editor }: { editor: TiptapEditor }) {
         run
           ? runSideable
           : (sideable(el) || reorders(d.source.el, el)) &&
-            !swapsWith(d.source.el, el)
+            !swapsWith(d.source.el, el) &&
+            !blank(d.source.pos) &&
+            !blank(pos)
       ) {
         if (x >= box.left + SIDE_INSET && x < box.left + SIDE_INSET + zone)
           side = "left"
