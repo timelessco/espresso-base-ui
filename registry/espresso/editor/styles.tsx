@@ -337,15 +337,17 @@ const CSS = `
 .rte-details summary::-webkit-details-marker {
   display: none;
 }
-/* the fold opens and closes smoothly, in CSS alone: the body is a two-row
-   grid (summary, content) whose content row eases between 0fr and 1fr, the
-   one height a browser will animate to and from its content's own. Closed,
-   the content is also made invisible once folded, so the caret and the
-   keys pass it by as they did when it was not drawn at all */
+/* the fold opens and closes at once: the body is a two-row grid (summary,
+   content) whose content row is 0fr closed and 1fr open. Its height is not
+   eased — a browser easing it draws the lines rising into place as the row
+   grows — so opening, the lines are where they belong at once and fade in
+   there, and the blocks after the toggle slide to their new places (the
+   editor's own smooth moves). Closed, the content is also made invisible,
+   so the caret and the keys pass it by as they did when it was not drawn
+   at all */
 .rte-details-body {
   display: grid;
   grid-template-rows: auto 0fr;
-  transition: grid-template-rows 220ms cubic-bezier(0.2, 0, 0, 1);
 }
 .rte-details.is-open > .rte-details-body {
   grid-template-rows: auto 1fr;
@@ -360,22 +362,16 @@ const CSS = `
   color: var(--secondary-foreground);
   opacity: 0;
   visibility: hidden;
-  transition:
-    padding-top 220ms cubic-bezier(0.2, 0, 0, 1),
-    opacity 160ms ease-out,
-    visibility 0s linear 220ms;
 }
 .rte-details.is-open > .rte-details-body > [data-type='details-content'] {
   padding-top: 12px;
   opacity: 1;
   visibility: visible;
-  transition:
-    padding-top 220ms cubic-bezier(0.2, 0, 0, 1),
-    opacity 200ms ease-in 40ms,
-    visibility 0s;
+  /* once the blocks after it have mostly made room, so none is drawn over
+     the lines as they come */
+  transition: opacity 180ms ease-out 100ms;
 }
 @media (prefers-reduced-motion: reduce) {
-  .rte-details-body,
   .rte-details > .rte-details-body > [data-type='details-content'] {
     transition: none;
   }
